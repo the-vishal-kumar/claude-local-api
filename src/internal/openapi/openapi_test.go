@@ -17,6 +17,7 @@ type sample struct {
 	Child  child           `json:"child,omitempty"`
 	Raw    json.RawMessage `json:"raw,omitempty"`
 	Hidden string          `json:"-"`
+	//lint:ignore U1000 deliberately unexported: the test asserts Schemas skips it.
 	secret string
 }
 
