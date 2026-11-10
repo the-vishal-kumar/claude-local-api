@@ -122,7 +122,9 @@ the documentation can't drift from the code.
 
 - **Standard library only.** `go.mod` has no `require` block. A tool that holds
   your subscription token and runs an agent on your machine should be easy to
-  audit, and it has no supply chain to keep patched.
+  audit: the Go service has no third-party dependencies to keep patched. (The
+  Docker image is another matter: it installs the Claude Code CLI and Python
+  tools from npm and PyPI, so rebuild it regularly.)
 - **Shell out to the CLI, not the HTTP API.** The Claude Code CLI is the
   supported way to use a subscription programmatically, and there is no
   official Go Agent SDK. The service is deliberately transport-only: it adds
