@@ -7,6 +7,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 
 // Default configuration values.
 const (
-	defaultAddr           = ":8787"
+	defaultAddr           = "127.0.0.1:8787" // loopback only: anything wider needs CLAUDE_API_TOKEN
 	defaultBin            = "claude"
 	defaultCWD            = "."
 	defaultAllowedTools   = "Read,Edit,Bash"
@@ -121,6 +122,25 @@ type Config struct {
 
 	// MaxOutputFiles caps how many output files one request may return.
 	MaxOutputFiles int
+
+	// --- Access control ---
+
+	// APIToken, when set, must be sent as "Authorization: Bearer <token>" on
+	// every /v1/run request. Required when Addr isn't a loopback address,
+	// unless AllowNoToken is set (e.g. in Docker with the port published on
+	// 127.0.0.1 only).
+	APIToken string
+
+	// AllowNoToken accepts a non-loopback Addr without APIToken.
+	AllowNoToken bool
+
+	// AllowBypassPermissions lets the default or a request use the
+	// bypassPermissions mode (no checks at all, including arbitrary Bash).
+	AllowBypassPermissions bool
+
+	// AllowedRoots are the directories a request's cwd and add_dirs must be
+	// inside. Defaults to DefaultCWD and WorkspaceRoot.
+	AllowedRoots []string
 }
 
 // Load reads configuration from the environment, applies defaults, and
@@ -139,6 +159,18 @@ func Load() (*Config, error) {
 		WorkspaceRoot:      env("CLAUDE_WORKSPACE_ROOT", defaultWorkspaceRoot()),
 		EphemeralWorkspace: envBool("CLAUDE_WORKSPACE_EPHEMERAL", defaultEphemeralWorkspace),
 		KeepWorkspace:      envBool("CLAUDE_KEEP_WORKSPACE", defaultKeepWorkspace),
+
+		APIToken:               os.Getenv("CLAUDE_API_TOKEN"),
+		AllowNoToken:           envBool("CLAUDE_ALLOW_NO_TOKEN", false),
+		AllowBypassPermissions: envBool("CLAUDE_ALLOW_BYPASS_PERMISSIONS", false),
+	}
+	for _, r := range strings.Split(os.Getenv("CLAUDE_ALLOWED_ROOTS"), ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			cfg.AllowedRoots = append(cfg.AllowedRoots, r)
+		}
+	}
+	if len(cfg.AllowedRoots) == 0 {
+		cfg.AllowedRoots = []string{cfg.DefaultCWD, cfg.WorkspaceRoot}
 	}
 
 	var err error
@@ -185,6 +217,12 @@ func (c *Config) validate() error {
 		return fmt.Errorf("bin must not be empty")
 	case !validPermissionModes[c.PermissionMode]:
 		return fmt.Errorf("invalid permission mode %q", c.PermissionMode)
+	case c.PermissionMode == "bypassPermissions" && !c.AllowBypassPermissions:
+		return fmt.Errorf("permission mode bypassPermissions also needs CLAUDE_ALLOW_BYPASS_PERMISSIONS=true")
+	case c.APIToken == "" && !c.AllowNoToken && !IsLoopback(c.Addr):
+		return fmt.Errorf("listening on %q beyond localhost needs CLAUDE_API_TOKEN (or CLAUDE_ALLOW_NO_TOKEN=true behind your own access control)", c.Addr)
+	case c.APIToken != "" && len(c.APIToken) < 32:
+		return fmt.Errorf("CLAUDE_API_TOKEN must be at least 32 characters (e.g. openssl rand -hex 32)")
 	case c.TaskTimeout <= 0:
 		return fmt.Errorf("task timeout must be positive")
 	case c.MaxBodyBytes <= 0:
@@ -277,4 +315,18 @@ func durationEnv(key string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s: %w", key, err)
 	}
 	return d, nil
+}
+
+// IsLoopback reports whether addr ("host:port") listens only on loopback.
+// An empty host (":8787") means every interface, so it is not loopback.
+func IsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

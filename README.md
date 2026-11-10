@@ -42,9 +42,13 @@ subscription you already have.
   **schema-validated structured JSON**.
 - 📤 **Files out.** Get generated images, PDFs, archives, or any file the agent
   produced back — inline base64, `multipart/mixed`, or a `zip` bundle.
-- 🔒 **No shell, no injection.** The prompt and every flag are passed as discrete
-  `argv` elements — never through a shell. Uploads land in a sandboxed,
-  traversal-guarded per-request workspace.
+- 🔒 **Locked down by default.** Listens on `127.0.0.1` only; anything wider
+  needs a bearer token. Browser requests are refused (so a web page can't drive
+  it), `bypassPermissions` is off unless the operator enables it, and `cwd` /
+  `add_dirs` must stay inside configured roots.
+- 🧱 **No shell.** The prompt and every flag are discrete `argv` elements, and
+  the prompt comes after `--`, so it is never parsed as an option. Uploads land
+  in isolated per-request directories with path-traversal-safe staging.
 - 💳 **Subscription-safe by default.** Strips `ANTHROPIC_API_KEY` /
   `ANTHROPIC_AUTH_TOKEN` so a stray key can't silently bill you metered rates.
 - ⏱️ **Bounded.** Per-task timeouts, body/upload/output caps, and graceful
@@ -124,9 +128,17 @@ the documentation can't drift from the code.
   official Go Agent SDK. The service is deliberately transport-only: it adds
   validation, limits and file I/O, and it leaves the agent loop to the CLI.
 - **`argv`, never a shell.** `exec.CommandContext(bin, args...)` passes the
-  prompt and every flag as separate arguments (`buildArgs`). Shell
-  metacharacters in a prompt are just text, so there is no injection surface to
-  sanitise.
+  prompt and every flag as separate arguments (`buildArgs`), with the prompt
+  last, after `--`. Shell metacharacters are just text, and a prompt starting
+  with `-` can't be read as a CLI flag. This is not a sandbox: the agent itself
+  runs with the service user's privileges, limited only by its permission mode
+  and tool allow-list.
+- **Access control at the edge.** `/v1/run` refuses any request carrying an
+  `Origin` or `Sec-Fetch-Mode` header (browsers always send one, which also
+  defeats DNS rebinding), requires `Authorization: Bearer` when
+  `CLAUDE_API_TOKEN` is set (mandatory beyond localhost), rejects
+  `bypassPermissions` unless `CLAUDE_ALLOW_BYPASS_PERMISSIONS=true`, and keeps
+  `cwd` and `add_dirs` (symlinks resolved) inside `CLAUDE_ALLOWED_ROOTS`.
 - **Strip API keys by default.** With `CLAUDE_FORCE_SUBSCRIPTION=true`, the
   child environment drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
   `CLAUDE_CODE_API_KEY`, because an exported key silently overrides the
@@ -136,7 +148,7 @@ the documentation can't drift from the code.
   `server.Workspace`, not on concrete types. Handler tests run against fakes,
   with no CLI binary and no filesystem side effects, and `main.go` is the only
   place that wires real implementations together.
-- **Per-request sandboxed workspaces.** Uploads are written only through
+- **Per-request isolated workspaces.** Uploads are written only through
   `safeJoin`. It rejects absolute paths, `..`, drive letters, backslashes, NUL
   bytes and symlinked ancestors. Output collection reads with size caps and does
   not follow a final symlink. `Cleanup` deletes a directory only when it is an
@@ -262,7 +274,11 @@ optional; defaults are shown.
 
 | Variable                    | Default          | Description                                                   |
 | --------------------------- | ---------------- | ------------------------------------------------------------- |
-| `CLAUDE_API_ADDR`           | `:8787`          | TCP address to listen on.                                     |
+| `CLAUDE_API_ADDR`           | `127.0.0.1:8787` | TCP address to listen on. Beyond localhost needs `CLAUDE_API_TOKEN`. |
+| `CLAUDE_API_TOKEN`          | (none)           | Bearer token required on `/v1/run` (at least 32 characters).  |
+| `CLAUDE_ALLOW_NO_TOKEN`     | `false`          | Allow a non-loopback address without a token (Docker sets this, publishing on 127.0.0.1 only). |
+| `CLAUDE_ALLOWED_ROOTS`      | default cwd + workspace root | Comma-separated directories `cwd` and `add_dirs` must be inside. |
+| `CLAUDE_ALLOW_BYPASS_PERMISSIONS` | `false`    | Allow `bypassPermissions` as the default or per request.       |
 | `CLAUDE_BIN`                | `claude`         | Name or path of the Claude Code executable.                   |
 | `CLAUDE_DEFAULT_CWD`        | `.`              | Working directory used when a request omits `cwd`.            |
 | `CLAUDE_ALLOWED_TOOLS`      | `Read,Edit,Bash` | Default tool allow-list (`--allowedTools`).                   |
@@ -397,8 +413,10 @@ via the CLI.
 > (Python+matplotlib/Pillow, ffmpeg, ImageMagick, ghostscript, pandoc). On a
 > bare local build you only get what's already on your `PATH`. File generation
 > also needs the agent to run `Bash`/`Write`, so pass
-> `"permission_mode":"bypassPermissions"` per request — such requests run in the
-> isolated, ephemeral `/runs` workspace, not your mounted repo.
+> `"permission_mode":"bypassPermissions"` per request (the server must have
+> `CLAUDE_ALLOW_BYPASS_PERMISSIONS=true`, which you should set only in the
+> container) — such requests run in the ephemeral `/runs` workspace, not your
+> mounted repo, but the agent still has the container user's full privileges.
 
 ### Sending files in
 

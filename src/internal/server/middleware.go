@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/subtle"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -47,6 +49,30 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 				s.writeError(w, http.StatusInternalServerError, "internal server error")
 			}
 		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// guard protects the endpoint that runs the agent:
+//
+//   - Browsers always send an Origin header on POST, including "simple"
+//     no-cors requests and DNS-rebinding attacks, so any request carrying one
+//     is refused: a web page the operator visits can't drive the agent.
+//   - When an API token is configured, it is required (constant-time compare).
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Mode") != "" {
+			s.writeError(w, http.StatusForbidden, "browser requests are not accepted")
+			return
+		}
+		if s.apiToken != "" {
+			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(s.apiToken)) != 1 {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="claude-local-api"`)
+				s.writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+				return
+			}
+		}
 		next.ServeHTTP(w, r)
 	})
 }

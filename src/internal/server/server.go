@@ -75,6 +75,16 @@ type Options struct {
 	// run in a fresh auto-managed workspace. When false, such requests must
 	// supply a cwd.
 	EphemeralWorkspace bool
+
+	// APIToken, when set, is required as "Authorization: Bearer <token>".
+	APIToken string
+
+	// AllowBypassPermissions lets a request ask for bypassPermissions.
+	AllowBypassPermissions bool
+
+	// AllowedRoots confine a request's cwd and add_dirs. Empty means no
+	// confinement (library use); the service always sets it.
+	AllowedRoots []string
 }
 
 // Server holds the dependencies needed to serve the API.
@@ -87,6 +97,10 @@ type Server struct {
 	maxUploadBytes     int64
 	ephemeralWorkspace bool
 	openAPIJSON        []byte // cached OpenAPI document served at /openapi.json
+
+	apiToken     string
+	allowBypass  bool
+	allowedRoots []string
 }
 
 // New returns a Server built from opts.
@@ -103,6 +117,9 @@ func New(opts Options) *Server {
 		maxBodyBytes:       opts.MaxBodyBytes,
 		maxUploadBytes:     opts.MaxUploadBytes,
 		ephemeralWorkspace: opts.EphemeralWorkspace,
+		apiToken:           opts.APIToken,
+		allowBypass:        opts.AllowBypassPermissions,
+		allowedRoots:       opts.AllowedRoots,
 	}
 	if doc, err := json.MarshalIndent(s.openAPIDoc(), "", "  "); err == nil {
 		s.openAPIJSON = doc
@@ -116,7 +133,7 @@ func New(opts Options) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("POST /v1/run", s.handleRun)
+	mux.Handle("POST /v1/run", s.guard(http.HandlerFunc(s.handleRun)))
 	mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 	mux.HandleFunc("GET /docs", s.handleDocs)
 	return s.recoverPanic(s.logRequests(mux))
@@ -148,7 +165,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "field 'prompt' is required")
 		return
 	}
-	if verr := validateRequest(req); verr != nil {
+	if verr := s.validateRequest(req); verr != nil {
 		s.writeError(w, http.StatusBadRequest, verr.Error())
 		return
 	}
@@ -441,8 +458,20 @@ var (
 	validContentFormat = map[string]bool{"": true, "markdown": true, "html": true, "csv": true, "text": true, "json": true}
 )
 
-// validateRequest checks the optional per-request fields.
-func validateRequest(req claude.Request) error {
+// validateRequest checks the optional per-request fields, including the ones
+// that widen what the agent may do (permission mode, cwd, add_dirs).
+func (s *Server) validateRequest(req claude.Request) error {
+	if req.PermissionMode != "" && !validPermissionModes[req.PermissionMode] {
+		return fmt.Errorf("invalid permission_mode %q", req.PermissionMode)
+	}
+	if req.PermissionMode == "bypassPermissions" && !s.allowBypass {
+		return errors.New("permission_mode bypassPermissions is disabled on this server (CLAUDE_ALLOW_BYPASS_PERMISSIONS)")
+	}
+	for _, d := range append([]string{req.CWD}, req.AddDirs...) {
+		if d != "" && !s.withinRoots(d) {
+			return fmt.Errorf("directory %q is outside the allowed roots (CLAUDE_ALLOWED_ROOTS)", d)
+		}
+	}
 	if !validEffort[req.Effort] {
 		return fmt.Errorf("invalid effort %q (want low|medium|high|xhigh|max)", req.Effort)
 	}
@@ -678,4 +707,53 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {
 	if err := enc.Encode(v); err != nil {
 		s.logger.Error("failed to encode response", "error", err)
 	}
+}
+
+var validPermissionModes = map[string]bool{
+	"default": true, "auto": true, "acceptEdits": true, "plan": true, "dontAsk": true, "bypassPermissions": true,
+}
+
+// withinRoots reports whether dir (after resolving symlinks) is one of the
+// allowed roots or inside one.
+func (s *Server) withinRoots(dir string) bool {
+	if len(s.allowedRoots) == 0 {
+		return true
+	}
+	target, err := resolve(dir)
+	if err != nil {
+		return false
+	}
+	for _, root := range s.allowedRoots {
+		r, err := resolve(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(r, target)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolve makes p absolute and follows symlinks as far as the path exists, so
+// a link inside a root can't point outside it.
+func resolve(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real, nil
+	}
+	// Not created yet: resolve the nearest existing parent.
+	parent, base := filepath.Dir(abs), filepath.Base(abs)
+	if parent == abs {
+		return abs, nil
+	}
+	rp, err := resolve(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(rp, base), nil
 }

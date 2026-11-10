@@ -112,7 +112,7 @@ func (r *CLIRunner) buildArgs(req Request) []string {
 	}
 
 	args := []string{
-		"-p", req.Prompt,
+		"-p",
 		"--output-format", "json",
 	}
 	if tools != "" {
@@ -148,7 +148,10 @@ func (r *CLIRunner) buildArgs(req Request) []string {
 		args = append(args, "--append-system-prompt", sys)
 	}
 
-	return append(args, r.opts.ExtraArgs...)
+	// The prompt goes last, after "--", so a prompt that starts with "-" is
+	// always text and never parsed as a CLI option.
+	args = append(args, r.opts.ExtraArgs...)
+	return append(args, "--", req.Prompt)
 }
 
 // composeSystemPrompt builds the text appended via --append-system-prompt from

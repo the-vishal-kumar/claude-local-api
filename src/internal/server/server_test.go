@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/the-vishal-kumar/claude-local-api/src/internal/claude"
+	"os"
+	"path/filepath"
 )
 
 // fakeRunner is a test double for [claude.Runner].
@@ -445,21 +447,22 @@ func TestRunUploadTooLarge(t *testing.T) {
 }
 
 func TestValidateRequest(t *testing.T) {
-	if validateRequest(claude.Request{Effort: "ultra"}) == nil {
+	srv := New(Options{})
+	if srv.validateRequest(claude.Request{Effort: "ultra"}) == nil {
 		t.Error("bad effort should fail")
 	}
-	if validateRequest(claude.Request{ContentFormat: "xml"}) == nil {
+	if srv.validateRequest(claude.Request{ContentFormat: "xml"}) == nil {
 		t.Error("bad content_format should fail")
 	}
-	if validateRequest(claude.Request{JSONSchema: json.RawMessage("{")}) == nil {
+	if srv.validateRequest(claude.Request{JSONSchema: json.RawMessage("{")}) == nil {
 		t.Error("invalid json_schema should fail")
 	}
 	for _, bad := range []string{"null", "true", "123", `"x"`, `[1,2]`} {
-		if validateRequest(claude.Request{JSONSchema: json.RawMessage(bad)}) == nil {
+		if srv.validateRequest(claude.Request{JSONSchema: json.RawMessage(bad)}) == nil {
 			t.Errorf("json_schema %q should be rejected (not an object)", bad)
 		}
 	}
-	if err := validateRequest(claude.Request{Effort: "high", ContentFormat: "markdown", JSONSchema: json.RawMessage(`{"a":1}`)}); err != nil {
+	if err := srv.validateRequest(claude.Request{Effort: "high", ContentFormat: "markdown", JSONSchema: json.RawMessage(`{"a":1}`)}); err != nil {
 		t.Errorf("valid request rejected: %v", err)
 	}
 }
@@ -489,5 +492,84 @@ func TestRunMultipartDedupesNames(t *testing.T) {
 	}
 	if run.gotInputs[0].Path == run.gotInputs[1].Path {
 		t.Fatalf("colliding basenames not de-duplicated: both %q", run.gotInputs[0].Path)
+	}
+}
+
+func doWith(h http.Handler, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "/v1/run", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+func TestGuardRefusesBrowsers(t *testing.T) {
+	h := newTestServer(fakeRunner{result: &claude.Result{Result: "ok"}})
+	for _, hdr := range []map[string]string{
+		{"Origin": "https://evil.example"},
+		{"Origin": "null"},
+		{"Sec-Fetch-Mode": "no-cors"},
+	} {
+		if rec := doWith(h, `{"prompt":"hi"}`, hdr); rec.Code != http.StatusForbidden {
+			t.Errorf("%v: got %d, want 403", hdr, rec.Code)
+		}
+	}
+	if rec := doWith(h, `{"prompt":"hi"}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("plain client: got %d", rec.Code)
+	}
+}
+
+func TestGuardBearerToken(t *testing.T) {
+	tok := strings.Repeat("a", 40)
+	h := New(Options{Runner: fakeRunner{result: &claude.Result{Result: "ok"}}, TaskTimeout: time.Second,
+		MaxBodyBytes: 1 << 20, APIToken: tok}).Handler()
+	for _, auth := range []string{"", "Bearer wrong", "Basic " + tok, "Bearer " + tok + "x"} {
+		if rec := doWith(h, `{"prompt":"hi"}`, map[string]string{"Authorization": auth}); rec.Code != http.StatusUnauthorized {
+			t.Errorf("Authorization %q: got %d, want 401", auth, rec.Code)
+		}
+	}
+	if rec := doWith(h, `{"prompt":"hi"}`, map[string]string{"Authorization": "Bearer " + tok}); rec.Code != http.StatusOK {
+		t.Fatalf("valid token: got %d", rec.Code)
+	}
+	if rec := do(h, http.MethodGet, "/healthz", ""); rec.Code != http.StatusOK {
+		t.Fatalf("healthz must stay open for probes: %d", rec.Code)
+	}
+}
+
+func TestRequestCantWidenAccess(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "repo")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	// A symlink inside the root that points outside it must not count as inside.
+	link := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Runner: fakeRunner{result: &claude.Result{Result: "ok"}}, TaskTimeout: time.Second,
+		MaxBodyBytes: 1 << 20, AllowedRoots: []string{root}}
+	h := New(opts).Handler()
+	for name, body := range map[string]string{
+		"bypass":          `{"prompt":"hi","permission_mode":"bypassPermissions"}`,
+		"unknown mode":    `{"prompt":"hi","permission_mode":"yolo"}`,
+		"cwd outside":     `{"prompt":"hi","cwd":"` + outside + `"}`,
+		"cwd dotdot":      `{"prompt":"hi","cwd":"` + inside + `/../../"}`,
+		"add_dir symlink": `{"prompt":"hi","add_dirs":["` + link + `"]}`,
+	} {
+		if rec := doWith(h, body, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400 (%s)", name, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doWith(h, `{"prompt":"hi","cwd":"`+inside+`","add_dirs":["`+root+`"]}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("inside the root: got %d %s", rec.Code, rec.Body.String())
+	}
+	opts.AllowBypassPermissions = true
+	if rec := doWith(New(opts).Handler(), `{"prompt":"hi","permission_mode":"bypassPermissions"}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("bypass when allowed: got %d", rec.Code)
 	}
 }

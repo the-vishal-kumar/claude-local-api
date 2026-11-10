@@ -79,13 +79,16 @@ func run() error {
 	}
 
 	srv := server.New(server.Options{
-		Runner:             runner,
-		Workspace:          workspaceAdapter{wsMgr},
-		Logger:             logger,
-		TaskTimeout:        cfg.TaskTimeout,
-		MaxBodyBytes:       cfg.MaxBodyBytes,
-		MaxUploadBytes:     cfg.MaxUploadTotalBytes,
-		EphemeralWorkspace: cfg.EphemeralWorkspace,
+		Runner:                 runner,
+		Workspace:              workspaceAdapter{wsMgr},
+		Logger:                 logger,
+		TaskTimeout:            cfg.TaskTimeout,
+		MaxBodyBytes:           cfg.MaxBodyBytes,
+		MaxUploadBytes:         cfg.MaxUploadTotalBytes,
+		EphemeralWorkspace:     cfg.EphemeralWorkspace,
+		APIToken:               cfg.APIToken,
+		AllowBypassPermissions: cfg.AllowBypassPermissions,
+		AllowedRoots:           cfg.AllowedRoots,
 	})
 
 	httpServer := &http.Server{

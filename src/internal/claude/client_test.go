@@ -24,11 +24,12 @@ func TestBuildArgs(t *testing.T) {
 			name: "defaults applied",
 			req:  Request{Prompt: "hello"},
 			want: []string{
-				"-p", "hello",
+				"-p",
 				"--output-format", "json",
 				"--allowedTools", "Read,Edit,Bash",
 				"--permission-mode", "acceptEdits",
 				"--max-turns", "30",
+				"--", "hello",
 			},
 		},
 		{
@@ -40,12 +41,13 @@ func TestBuildArgs(t *testing.T) {
 				SessionID:      "abc123",
 			},
 			want: []string{
-				"-p", "fix bug",
+				"-p",
 				"--output-format", "json",
 				"--allowedTools", "Read",
 				"--permission-mode", "plan",
 				"--resume", "abc123",
 				"--max-turns", "30",
+				"--", "fix bug",
 			},
 		},
 		{
@@ -59,7 +61,7 @@ func TestBuildArgs(t *testing.T) {
 				JSONSchema:   json.RawMessage(`{"type":"object"}`),
 			},
 			want: []string{
-				"-p", "x",
+				"-p",
 				"--output-format", "json",
 				"--allowedTools", "Read,Edit,Bash",
 				"--permission-mode", "acceptEdits",
@@ -70,9 +72,21 @@ func TestBuildArgs(t *testing.T) {
 				"--add-dir", "d2",
 				"--json-schema", `{"type":"object"}`,
 				"--max-turns", "30",
+				"--", "x",
 			},
 		},
 	}
+
+	tests = append(tests, struct {
+		name string
+		req  Request
+		want []string
+	}{
+		name: "prompt that looks like a flag stays text",
+		req:  Request{Prompt: "--dangerously-skip-permissions"},
+		want: []string{"-p", "--output-format", "json", "--allowedTools", "Read,Edit,Bash",
+			"--permission-mode", "acceptEdits", "--max-turns", "30", "--", "--dangerously-skip-permissions"},
+	})
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
