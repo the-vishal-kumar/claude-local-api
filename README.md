@@ -1,5 +1,8 @@
 # claude-local-api
 
+[![CI](https://github.com/the-vishal-kumar/claude-local-api/actions/workflows/ci.yml/badge.svg)](https://github.com/the-vishal-kumar/claude-local-api/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 A tiny, dependency-free HTTP service that turns your **Claude subscription**
 into a local API endpoint. You `POST` a task; Claude reads files, runs commands,
 and edits code in a working directory you choose; you get the structured result
@@ -9,9 +12,6 @@ back as JSON.
 > individual use. Run this locally for your own automation. Do **not** expose it
 > as a shared, multi-user service.
 
-> **Learning project.** This repository is published so others can read and
-> study it. It is **not** open source — see [License](#license) before doing
-> anything other than learning from it.
 
 ## Problem Statement
 
@@ -70,6 +70,91 @@ The service is transport-only. It validates the request, enforces a timeout,
 invokes the CLI with the prompt and flags as **discrete arguments**, parses the
 CLI's JSON envelope, and returns it.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    C[HTTP client<br/>curl, script, app] -->|POST /v1/run<br/>JSON or multipart| S
+
+    subgraph svc [claude-local-api]
+        S[server<br/>parse, validate,<br/>negotiate delivery] -->|Workspace interface| W[workspace<br/>Create / Adopt,<br/>Stage inputs]
+        S -->|Runner interface| R[claude.CLIRunner<br/>buildArgs, env scrub,<br/>context timeout]
+        W -.->|Collect outputs/| S
+    end
+
+    R -->|exec argv, no shell<br/>cwd = workspace| CLI[claude -p<br/>--output-format json]
+    CLI -->|reads and writes files| FS[(run-&lt;id&gt;/<br/>inputs + outputs/)]
+    W --- FS
+    CLI -->|JSON result on stdout| R
+    S -->|json, multipart/mixed or zip| C
+```
+
+One request, end to end:
+
+1. **`server`** decodes the body (JSON or `multipart/form-data`), validates it,
+   and resolves the delivery format from the `delivery` field or the `Accept`
+   header. It then wraps the task in a `context.WithTimeout`.
+2. If the request carries files or asks for files back, the server asks the
+   **`Workspace`** for a run directory. It creates a fresh `run-<random id>`
+   under `CLAUDE_WORKSPACE_ROOT`, or adopts the caller's `cwd`. Then it stages
+   the uploads through traversal- and symlink-guarded writes. Text-only
+   requests skip this step entirely.
+3. **`claude.CLIRunner`** builds an argument vector, scrubs metered API-key
+   variables from the child environment, and runs `claude -p ... --output-format
+   json` with the workspace as its working directory.
+4. The runner parses the CLI's JSON envelope. When a JSON schema was supplied,
+   the server extracts the `structured` field. The workspace collects files
+   from `outputs/` (size- and count-capped). The response goes out as JSON,
+   `multipart/mixed`, or a `zip`.
+5. The ephemeral run directory is removed on return. A startup sweep deletes
+   any `run-*` directories older than the TTL that a crashed process left
+   behind.
+
+`/docs` and `/openapi.json` are served from a spec that `openapi` builds by
+reflecting over the same Go request and response types the handlers use, so
+the documentation can't drift from the code.
+
+## Design decisions
+
+- **Standard library only.** `go.mod` has no `require` block. A tool that holds
+  your subscription token and runs an agent on your machine should be easy to
+  audit, and it has no supply chain to keep patched.
+- **Shell out to the CLI, not the HTTP API.** The Claude Code CLI is the
+  supported way to use a subscription programmatically, and there is no
+  official Go Agent SDK. The service is deliberately transport-only: it adds
+  validation, limits and file I/O, and it leaves the agent loop to the CLI.
+- **`argv`, never a shell.** `exec.CommandContext(bin, args...)` passes the
+  prompt and every flag as separate arguments (`buildArgs`). Shell
+  metacharacters in a prompt are just text, so there is no injection surface to
+  sanitise.
+- **Strip API keys by default.** With `CLAUDE_FORCE_SUBSCRIPTION=true`, the
+  child environment drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
+  `CLAUDE_CODE_API_KEY`, because an exported key silently overrides the
+  subscription login and bills metered rates. `CLAUDE_CODE_OAUTH_TOKEN` is kept
+  so headless subscription auth still works.
+- **Interfaces at the seams.** The HTTP layer depends on `claude.Runner` and
+  `server.Workspace`, not on concrete types. Handler tests run against fakes,
+  with no CLI binary and no filesystem side effects, and `main.go` is the only
+  place that wires real implementations together.
+- **Per-request sandboxed workspaces.** Uploads are written only through
+  `safeJoin`. It rejects absolute paths, `..`, drive letters, backslashes, NUL
+  bytes and symlinked ancestors. Output collection reads with size caps and does
+  not follow a final symlink. `Cleanup` deletes a directory only when it is an
+  ephemeral `run-*` directory under the configured root.
+- **Bounded by context, not by `WriteTimeout`.** Agent tasks can legitimately
+  run for minutes, so the HTTP server sets only `ReadHeaderTimeout`. Each task
+  gets its own deadline through the request context, which also kills the CLI
+  process when the client disconnects.
+- **Parse stdout before trusting the exit code.** The CLI can print a valid JSON
+  result and still exit non-zero, so the runner tries to decode stdout first and
+  falls back to stderr only when there is nothing usable.
+- **Backwards-compatible argument vector.** Every optional flag is appended only
+  when set. A request that uses none of them produces exactly the original
+  argument vector, and the unit tests pin it.
+- **Docs generated from types.** The OpenAPI document is built by reflection
+  from `json`, `enum` and `doc` struct tags, so there is no hand-written spec to
+  keep in sync.
+
 ## Prerequisites
 
 1. **Go 1.22+** — to build the service (only needed for the local, non-Docker
@@ -90,7 +175,7 @@ inside the image).
 ## Initial setup
 
 ```bash
-# Clone the repository (for personal study — see the License).
+# Clone the repository.
 git clone https://github.com/the-vishal-kumar/claude-local-api.git
 cd claude-local-api
 
@@ -431,6 +516,11 @@ make build    # ./bin/claude-local-api
 make all      # fmt + vet + test + build
 ```
 
+CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) runs the same
+checks on every push and pull request: `gofmt`, `go vet`, `go test -race`,
+`staticcheck`, and a Docker image build. The workflow token is read-only
+(`permissions: contents: read`).
+
 Docker helpers (run `make help` for the full list):
 
 ```bash
@@ -450,6 +540,9 @@ third-party dependencies — only the Go standard library.
 
 ```
 📦 claude-local-api
+ ┣ 📂 .github
+ ┃ ┗ 📂 workflows
+ ┃   ┗ 📜 ci.yml           # vet, race tests, staticcheck, docker build
  ┣ 📂 src
  ┃ ┣ 📂 cmd
  ┃ ┃ ┗ 📂 claude-local-api
@@ -474,7 +567,7 @@ third-party dependencies — only the Go standard library.
  ┣ 📜 .dockerignore
  ┣ 📜 .env.example
  ┣ 📜 Dockerfile             # multi-stage, batteries-included runtime
- ┣ 📜 LICENSE
+ ┣ 📜 LICENSE                # MIT
  ┣ 📜 Makefile
  ┣ 📜 README.md
  ┣ 📜 docker-compose.yml
@@ -485,13 +578,11 @@ third-party dependencies — only the Go standard library.
 
 ## License
 
-**Educational Use License** — © 2026 Vishal Kumar. All rights reserved.
+[MIT](./LICENSE) © 2026 Vishal Kumar.
 
-This repository is **source-available for learning only**. You may read and
-study the code for personal, non-commercial educational purposes. It is **not**
-open source: use, deployment, copying beyond study, modification, and public
-distribution are **not** permitted without prior written permission. See
-[LICENSE](./LICENSE) for the full terms.
+The license covers this code only. Your use of Claude through the CLI is still
+governed by your own Anthropic plan terms, so keep it to the single-user,
+local setup described above.
 
 ## Meet The Maker
 
