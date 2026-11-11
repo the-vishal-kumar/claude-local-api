@@ -9,6 +9,8 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,7 +28,39 @@ import (
 // shutdownTimeout bounds how long graceful shutdown may take.
 const shutdownTimeout = 10 * time.Second
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+const usage = `claude-local-api: a local HTTP API for the Claude Code CLI.
+
+Usage:
+  claude-local-api            start the server (configured by environment)
+  claude-local-api -version   print the version and exit
+  claude-local-api -help      print this help and exit
+
+Common settings (all optional; see README.md for the full list):
+  CLAUDE_API_ADDR              listen address (default 127.0.0.1:8787)
+  CLAUDE_API_TOKEN             bearer token; required beyond localhost
+  CLAUDE_ALLOWED_ROOTS         directories cwd and add_dirs must be inside
+  CLAUDE_TASK_TIMEOUT          max duration of one task (default 5m)
+  CLAUDE_MAX_CONCURRENT_TASKS  tasks allowed at once (default 4)
+
+Endpoints: POST /v1/run, GET /healthz, GET /docs, GET /openapi.json
+`
+
 func main() {
+	flag.Usage = func() { fmt.Fprint(flag.CommandLine.Output(), usage) }
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument %q\n\n", flag.Arg(0))
+		flag.Usage()
+		os.Exit(2)
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "error", err)
 		os.Exit(1)
@@ -113,6 +147,7 @@ func run() error {
 	go func() {
 		logger.Info("listening",
 			"addr", cfg.Addr,
+			"version", version,
 			"max_concurrent", cfg.MaxConcurrent,
 			"force_subscription", cfg.ForceSubscription,
 			"permission_mode", cfg.PermissionMode,
