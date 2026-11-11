@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Runner executes a [Request] and returns its [Result].
@@ -18,6 +20,13 @@ import (
 // unit-tested against a fake implementation without invoking the real CLI.
 type Runner interface {
 	Run(ctx context.Context, req Request) (*Result, error)
+}
+
+// Streamer is an optional extension of [Runner] for runners that can report
+// the agent's progress as it happens. The HTTP server uses it for requests
+// that set "stream": true.
+type Streamer interface {
+	Stream(ctx context.Context, req Request, emit func(event []byte) error) (*Result, error)
 }
 
 // ErrEmptyPrompt is returned by [CLIRunner.Run] when a request has no prompt.
@@ -56,34 +65,52 @@ func NewCLIRunner(opts Options) *CLIRunner {
 	return &CLIRunner{opts: opts}
 }
 
-// Compile-time assertion that *CLIRunner satisfies Runner.
-var _ Runner = (*CLIRunner)(nil)
+// Compile-time assertions that *CLIRunner satisfies Runner and Streamer.
+var (
+	_ Runner   = (*CLIRunner)(nil)
+	_ Streamer = (*CLIRunner)(nil)
+)
+
+// Output caps. The CLI's JSON envelope is small; these only stop a
+// misbehaving binary from growing the server's memory without bound.
+const (
+	maxStdoutBytes = 32 << 20 // 32 MiB
+	maxStderrBytes = 64 << 10 // 64 KiB, kept for error messages
+	maxEventBytes  = 16 << 20 // largest single stream-json line
+)
+
+// waitDelay bounds how long Run waits for the CLI's output pipes to close
+// after the process exits or is killed. A tool the agent started in the
+// background can inherit stdout; without this, Wait would block until that
+// tool exits on its own.
+const waitDelay = 2 * time.Second
 
 // Run executes req and returns the parsed result.
 //
 // The supplied context bounds the lifetime of the CLI process: cancelling it
-// (for example via a timeout) terminates the task. The CLI emits a JSON result
-// on stdout even for some non-zero exits, so Run parses stdout before treating
-// a non-zero exit as fatal.
+// (a timeout or a client disconnect) kills the CLI and every process it
+// started. The CLI emits a JSON result on stdout even for some non-zero exits,
+// so Run parses stdout before treating a non-zero exit as fatal.
 func (r *CLIRunner) Run(ctx context.Context, req Request) (*Result, error) {
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, ErrEmptyPrompt
 	}
 
-	cmd := exec.CommandContext(ctx, r.opts.Bin, r.buildArgs(req)...)
-	cmd.Dir = r.cwd(req)
-	cmd.Env = r.env()
+	stdout := &cappedBuffer{max: maxStdoutBytes}
+	stderr := &cappedBuffer{max: maxStderrBytes}
+	cmd := r.command(ctx, req, "json")
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	runErr := cmd.Run()
+	runErr := r.runCmd(cmd)
 
 	// Report context errors first so timeouts and cancellations surface
 	// clearly regardless of how the process happened to exit.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("claude: task aborted: %w", ctxErr)
+	}
+	if stdout.truncated {
+		return nil, fmt.Errorf("claude: cli output exceeded %d bytes", maxStdoutBytes)
 	}
 
 	if stdout.Len() > 0 {
@@ -96,7 +123,144 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (*Result, error) {
 	if runErr != nil {
 		return nil, fmt.Errorf("claude: cli failed: %w: %s", runErr, strings.TrimSpace(stderr.String()))
 	}
-	return nil, fmt.Errorf("claude: could not parse cli output: %s", strings.TrimSpace(stdout.String()))
+	return nil, fmt.Errorf("claude: could not parse cli output: %s", truncate(strings.TrimSpace(stdout.String()), 512))
+}
+
+// Stream runs req with --output-format=stream-json and calls emit with each
+// event line (one JSON object, no trailing newline) as the CLI prints it. It
+// returns the final result event. If emit returns an error (the client went
+// away), the CLI is killed and Stream returns that error.
+func (r *CLIRunner) Stream(ctx context.Context, req Request, emit func(event []byte) error) (*Result, error) {
+	if strings.TrimSpace(req.Prompt) == "" {
+		return nil, ErrEmptyPrompt
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stderr := &cappedBuffer{max: maxStderrBytes}
+	cmd := r.command(ctx, req, "stream-json")
+	cmd.Stderr = stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("claude: stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("claude: start: %w", err)
+	}
+
+	var (
+		res     *Result
+		emitErr error
+	)
+	sc := bufio.NewScanner(pipe)
+	sc.Buffer(make([]byte, 0, 64<<10), maxEventBytes)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var probe struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &probe) == nil && probe.Type == "result" {
+			var rr Result
+			if json.Unmarshal(line, &rr) == nil {
+				res = &rr
+			}
+		}
+		if emitErr = emit(line); emitErr != nil {
+			cancel()
+			break
+		}
+	}
+	scanErr := sc.Err()
+	if emitErr != nil || scanErr != nil {
+		// Stop reading: kill the CLI so Wait doesn't block on a full pipe.
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	killGroup(cmd)
+
+	switch {
+	case emitErr != nil:
+		return nil, fmt.Errorf("claude: stream aborted: %w", emitErr)
+	case ctx.Err() != nil && res == nil:
+		return nil, fmt.Errorf("claude: task aborted: %w", context.Cause(ctx))
+	case scanErr != nil:
+		return nil, fmt.Errorf("claude: reading stream: %w", scanErr)
+	case res != nil:
+		return res, nil
+	case waitErr != nil:
+		return nil, fmt.Errorf("claude: cli failed: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
+	default:
+		return nil, errors.New("claude: stream ended without a result event")
+	}
+}
+
+// command builds the exec.Cmd for req with the given output format. The
+// child runs in its own process group so a cancel can kill the whole tree.
+func (r *CLIRunner) command(ctx context.Context, req Request, format string) *exec.Cmd {
+	args := r.buildArgs(req)
+	if format != "json" {
+		// buildArgs always starts with "-p", "--output-format=json".
+		args[1] = "--output-format=" + format
+		if format == "stream-json" {
+			// The CLI requires --verbose for stream-json in print mode.
+			args = append(args[:2], append([]string{"--verbose"}, args[2:]...)...)
+		}
+	}
+	cmd := exec.CommandContext(ctx, r.opts.Bin, args...)
+	cmd.Dir = r.cwd(req)
+	cmd.Env = r.env()
+	cmd.WaitDelay = waitDelay
+	configureProcessGroup(cmd)
+	return cmd
+}
+
+// runCmd runs cmd to completion, then kills anything the agent left running
+// in its process group (for example a server it started with "&").
+func (r *CLIRunner) runCmd(cmd *exec.Cmd) error {
+	err := cmd.Run()
+	killGroup(cmd)
+	return err
+}
+
+// cappedBuffer is an io.Writer that keeps at most max bytes and records
+// whether it had to drop any. It never returns an error, so the child process
+// is not killed by a broken pipe when it writes too much.
+//
+// The bytes.Buffer is a named field, not embedded: an embedded Buffer would
+// promote ReadFrom, and io.Copy (which exec uses) would call it and bypass
+// the cap entirely.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := b.max - b.buf.Len(); room < len(p) {
+		b.truncated = true
+		if room <= 0 {
+			return n, nil
+		}
+		p = p[:room]
+	}
+	_, _ = b.buf.Write(p)
+	return n, nil
+}
+
+func (b *cappedBuffer) Len() int       { return b.buf.Len() }
+func (b *cappedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *cappedBuffer) String() string { return b.buf.String() }
+
+// truncate shortens s to at most n bytes for error messages.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 // buildArgs assembles the CLI argument vector for req. It is separated from
