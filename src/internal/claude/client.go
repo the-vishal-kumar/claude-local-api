@@ -111,41 +111,43 @@ func (r *CLIRunner) buildArgs(req Request) []string {
 		mode = r.opts.DefaultPermissionMode
 	}
 
-	args := []string{
-		"-p",
-		"--output-format", "json",
-	}
+	// Every value-bearing flag is passed as one "--flag=value" element. The
+	// CLI's parser treats a separate value that starts with "-" as the next
+	// option when the flag's value is optional (--resume [value]), so
+	// "--resume" "--dangerously-skip-permissions" would switch every check
+	// off. In the "=" form the value is always data.
+	args := []string{"-p", "--output-format=json"}
 	if tools != "" {
-		args = append(args, "--allowedTools", tools)
+		args = append(args, "--allowedTools="+tools)
 	}
 	if mode != "" {
-		args = append(args, "--permission-mode", mode)
+		args = append(args, "--permission-mode="+mode)
 	}
 	if req.SessionID != "" {
-		args = append(args, "--resume", req.SessionID)
+		args = append(args, "--resume="+req.SessionID)
 	}
 
 	// Per-request CLI knobs. Each is gated on a non-empty value so requests
-	// that set none of them produce the exact legacy argument vector.
+	// that set none of them produce the minimal argument vector.
 	if req.Model != "" {
-		args = append(args, "--model", req.Model)
+		args = append(args, "--model="+req.Model)
 	}
 	if req.Effort != "" {
-		args = append(args, "--effort", req.Effort)
+		args = append(args, "--effort="+req.Effort)
 	}
 	if req.MaxBudgetUSD > 0 {
-		args = append(args, "--max-budget-usd", strconv.FormatFloat(req.MaxBudgetUSD, 'f', -1, 64))
+		args = append(args, "--max-budget-usd="+strconv.FormatFloat(req.MaxBudgetUSD, 'f', -1, 64))
 	}
 	for _, d := range req.AddDirs {
 		if d != "" {
-			args = append(args, "--add-dir", d)
+			args = append(args, "--add-dir="+d)
 		}
 	}
 	if len(req.JSONSchema) > 0 {
-		args = append(args, "--json-schema", string(req.JSONSchema))
+		args = append(args, "--json-schema="+string(req.JSONSchema))
 	}
 	if sys := composeSystemPrompt(req); sys != "" {
-		args = append(args, "--append-system-prompt", sys)
+		args = append(args, "--append-system-prompt="+sys)
 	}
 
 	// The prompt goes last, after "--", so a prompt that starts with "-" is
