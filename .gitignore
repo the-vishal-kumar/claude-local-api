@@ -16,3 +16,6 @@ coverage.*
 # Docker workspace mount (the agent's working copy) — keep the dir, ignore contents
 /workspace/*
 !/workspace/.gitkeep
+
+# macOS
+.DS_Store
