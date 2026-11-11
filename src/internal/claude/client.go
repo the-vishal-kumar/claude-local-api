@@ -214,19 +214,28 @@ func (r *CLIRunner) cwd(req Request) string {
 	return r.opts.DefaultCWD
 }
 
-// env returns the environment for the child process. A nil result means the
-// child inherits the parent environment unchanged. When ForceSubscription is
-// set, metered API-key variables are removed so the task cannot accidentally
-// bill a metered API key. The subscription token (CLAUDE_CODE_OAUTH_TOKEN) is
-// deliberately preserved so headless subscription auth still works.
+// serverOnlyEnv are variables the service itself reads that the agent has no
+// use for. The bearer token in particular must not reach a process that runs
+// model-chosen shell commands.
+var serverOnlyEnv = []string{"CLAUDE_API_TOKEN"}
+
+// meteredKeyEnv are API-key variables that override the subscription login.
+var meteredKeyEnv = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_API_KEY"}
+
+// env returns the environment for the child process: the parent environment
+// minus the service's own secrets and, when ForceSubscription is set, minus
+// metered API-key variables so the task cannot accidentally bill a metered
+// key. The subscription token (CLAUDE_CODE_OAUTH_TOKEN) is deliberately
+// preserved so headless subscription auth still works.
 func (r *CLIRunner) env() []string {
-	if !r.opts.ForceSubscription {
-		return nil
+	stripped := map[string]bool{}
+	for _, k := range serverOnlyEnv {
+		stripped[k] = true
 	}
-	stripped := map[string]bool{
-		"ANTHROPIC_API_KEY":    true,
-		"ANTHROPIC_AUTH_TOKEN": true,
-		"CLAUDE_CODE_API_KEY":  true,
+	if r.opts.ForceSubscription {
+		for _, k := range meteredKeyEnv {
+			stripped[k] = true
+		}
 	}
 	parent := os.Environ()
 	out := make([]string, 0, len(parent))

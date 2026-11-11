@@ -102,6 +102,7 @@ func TestEnvForcesSubscription(t *testing.T) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "y")
 	t.Setenv("CLAUDE_CODE_API_KEY", "z")
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "keep-me")
+	t.Setenv("CLAUDE_API_TOKEN", "server-secret")
 
 	has := func(env []string, key string) bool {
 		for _, kv := range env {
@@ -122,9 +123,17 @@ func TestEnvForcesSubscription(t *testing.T) {
 		t.Error("CLAUDE_CODE_OAUTH_TOKEN (subscription token) must be preserved")
 	}
 
-	// ForceSubscription=false inherits the parent environment unchanged.
-	if NewCLIRunner(Options{ForceSubscription: false}).env() != nil {
-		t.Error("ForceSubscription=false should return nil (inherit all)")
+	if has(env, "CLAUDE_API_TOKEN") {
+		t.Error("the server's bearer token must never reach the agent")
+	}
+
+	// ForceSubscription=false keeps API keys but still drops the server token.
+	env = NewCLIRunner(Options{ForceSubscription: false}).env()
+	if !has(env, "ANTHROPIC_API_KEY") {
+		t.Error("ForceSubscription=false should keep ANTHROPIC_API_KEY")
+	}
+	if has(env, "CLAUDE_API_TOKEN") {
+		t.Error("CLAUDE_API_TOKEN leaked with ForceSubscription=false")
 	}
 }
 
