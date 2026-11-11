@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -85,6 +87,19 @@ type Options struct {
 	// AllowedRoots confine a request's cwd and add_dirs. Empty means no
 	// confinement (library use); the service always sets it.
 	AllowedRoots []string
+
+	// DefaultCWD is the directory a task runs in when the request has no
+	// cwd. Relative add_dirs resolve against it. Empty means the process's
+	// working directory.
+	DefaultCWD string
+
+	// MaxConcurrent caps how many tasks run at once; further requests get
+	// 429. Zero means no cap.
+	MaxConcurrent int
+
+	// BodyReadTimeout bounds how long reading a request body may take, so a
+	// slow client can't hold a connection open forever. Zero means no limit.
+	BodyReadTimeout time.Duration
 }
 
 // Server holds the dependencies needed to serve the API.
@@ -101,6 +116,10 @@ type Server struct {
 	apiToken     string
 	allowBypass  bool
 	allowedRoots []string
+	defaultCWD   string
+
+	slots           chan struct{} // task slots; nil means unlimited
+	bodyReadTimeout time.Duration
 }
 
 // New returns a Server built from opts.
@@ -120,6 +139,11 @@ func New(opts Options) *Server {
 		apiToken:           opts.APIToken,
 		allowBypass:        opts.AllowBypassPermissions,
 		allowedRoots:       opts.AllowedRoots,
+		defaultCWD:         opts.DefaultCWD,
+		bodyReadTimeout:    opts.BodyReadTimeout,
+	}
+	if opts.MaxConcurrent > 0 {
+		s.slots = make(chan struct{}, opts.MaxConcurrent)
 	}
 	if doc, err := json.MarshalIndent(s.openAPIDoc(), "", "  "); err == nil {
 		s.openAPIJSON = doc
@@ -173,6 +197,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	delivery, derr := resolveDelivery(req.Delivery, negotiateFromAccept(r.Header.Get("Accept")))
 	if derr != nil {
 		s.writeError(w, http.StatusBadRequest, derr.Error())
+		return
+	}
+	if verr := s.resolveDirs(&req); verr != nil {
+		s.writeError(w, http.StatusBadRequest, verr.Error())
 		return
 	}
 
@@ -397,6 +425,14 @@ func (s *Server) parseJSONBody(w http.ResponseWriter, r *http.Request) (claude.R
 	if err := dec.Decode(&req); err != nil {
 		return req, err
 	}
+	// Read to EOF so trailing data ("{...} {...}" or "{...}x") is an error
+	// instead of being silently ignored.
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			err = errors.New("body must hold a single JSON object")
+		}
+		return req, err
+	}
 	return req, nil
 }
 
@@ -467,10 +503,14 @@ func (s *Server) validateRequest(req claude.Request) error {
 	if req.PermissionMode == "bypassPermissions" && !s.allowBypass {
 		return errors.New("permission_mode bypassPermissions is disabled on this server (CLAUDE_ALLOW_BYPASS_PERMISSIONS)")
 	}
-	for _, d := range append([]string{req.CWD}, req.AddDirs...) {
-		if d != "" && !s.withinRoots(d) {
-			return fmt.Errorf("directory %q is outside the allowed roots (CLAUDE_ALLOWED_ROOTS)", d)
-		}
+	if req.SessionID != "" && !uuidRE.MatchString(req.SessionID) {
+		return errors.New("session_id must be a UUID, as returned in an earlier response")
+	}
+	if req.Model != "" && !modelRE.MatchString(req.Model) {
+		return fmt.Errorf("invalid model %q", req.Model)
+	}
+	if req.MaxBudgetUSD < 0 || math.IsNaN(req.MaxBudgetUSD) || math.IsInf(req.MaxBudgetUSD, 0) {
+		return errors.New("max_budget_usd must be a positive number")
 	}
 	if !validEffort[req.Effort] {
 		return fmt.Errorf("invalid effort %q (want low|medium|high|xhigh|max)", req.Effort)
@@ -488,6 +528,60 @@ func (s *Server) validateRequest(req claude.Request) error {
 		}
 	}
 	return nil
+}
+
+var (
+	uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	// modelRE accepts aliases ("sonnet") and full names, including
+	// provider-style ids ("us.anthropic.claude-...", "claude-x[1m]").
+	modelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$`)
+)
+
+// resolveDirs confines cwd and add_dirs to the allowed roots and rewrites
+// them as absolute, symlink-resolved paths. add_dirs resolve against the
+// task's cwd, which is how the CLI reads them, so a relative path can't be
+// checked against one directory and used against another.
+func (s *Server) resolveDirs(req *claude.Request) error {
+	if req.CWD != "" {
+		abs, err := s.confine(req.CWD, "")
+		if err != nil {
+			return err
+		}
+		req.CWD = abs
+	}
+	base := req.CWD
+	if base == "" {
+		base = s.defaultCWD
+	}
+	for i, d := range req.AddDirs {
+		if d == "" {
+			continue
+		}
+		abs, err := s.confine(d, base)
+		if err != nil {
+			return err
+		}
+		req.AddDirs[i] = abs
+	}
+	return nil
+}
+
+// confine resolves dir (relative to base when not absolute) and checks it is
+// one of the allowed roots or inside one. With no roots configured it only
+// resolves.
+func (s *Server) confine(dir, base string) (string, error) {
+	p := dir
+	if !filepath.IsAbs(p) && base != "" {
+		p = filepath.Join(base, p)
+	}
+	target, err := resolve(p)
+	if err != nil {
+		return "", fmt.Errorf("directory %q: %w", dir, err)
+	}
+	if len(s.allowedRoots) == 0 || s.withinRoots(target) {
+		return target, nil
+	}
+	return "", fmt.Errorf("directory %q is outside the allowed roots (CLAUDE_ALLOWED_ROOTS)", dir)
 }
 
 // uniqueName returns p if unused, otherwise inserts a numeric suffix before the
