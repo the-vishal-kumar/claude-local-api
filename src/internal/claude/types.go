@@ -64,7 +64,13 @@ type Request struct {
 
 	// Delivery selects how the response is encoded: json|multipart|zip. Empty
 	// means negotiate from the Accept header, defaulting to json.
-	Delivery string `json:"delivery,omitempty" enum:"json,multipart,zip"`
+	Delivery string `json:"delivery,omitempty" enum:"json,multipart,zip" doc:"Response encoding. Empty means negotiate from Accept, defaulting to json."`
+
+	// Stream, when true, returns the CLI's stream-json events as NDJSON
+	// (application/x-ndjson) while the task runs, ending with the result
+	// event. It cannot be combined with file inputs, outputs or a non-json
+	// delivery.
+	Stream bool `json:"stream,omitempty" doc:"Return progress events as NDJSON while the task runs. Text-only requests."`
 
 	// StagedInputs is populated by the server (never the client) with the
 	// relative paths of input files already written into the workspace, so the

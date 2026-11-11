@@ -89,14 +89,20 @@ func run() error {
 		APIToken:               cfg.APIToken,
 		AllowBypassPermissions: cfg.AllowBypassPermissions,
 		AllowedRoots:           cfg.AllowedRoots,
+		DefaultCWD:             cfg.DefaultCWD,
+		MaxConcurrent:          cfg.MaxConcurrent,
+		BodyReadTimeout:        cfg.BodyReadTimeout,
 	})
 
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		// WriteTimeout is intentionally unset: agent tasks may run for
-		// minutes, and per-task deadlines are enforced via context instead.
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		// ReadTimeout and WriteTimeout are intentionally unset: agent tasks
+		// may run for minutes. The handler bounds the body read itself
+		// (CLAUDE_BODY_READ_TIMEOUT) and each task has its own deadline.
 	}
 
 	// Stop the context on SIGINT/SIGTERM to trigger graceful shutdown.
@@ -107,6 +113,7 @@ func run() error {
 	go func() {
 		logger.Info("listening",
 			"addr", cfg.Addr,
+			"max_concurrent", cfg.MaxConcurrent,
 			"force_subscription", cfg.ForceSubscription,
 			"permission_mode", cfg.PermissionMode,
 			"task_timeout", cfg.TaskTimeout.String(),

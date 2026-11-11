@@ -171,6 +171,12 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		hasFileParts bool
 		err          error
 	)
+	// Bound the body read, then lift the deadline: the task itself may run
+	// for minutes and is bounded by its own context instead.
+	rc := http.NewResponseController(w)
+	if s.bodyReadTimeout > 0 {
+		_ = rc.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
+	}
 	switch mediaType(r.Header.Get("Content-Type")) {
 	case "", "application/json":
 		req, err = s.parseJSONBody(w, r)
@@ -184,6 +190,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.writeParseError(w, err)
 		return
 	}
+	_ = rc.SetReadDeadline(time.Time{})
 
 	if strings.TrimSpace(req.Prompt) == "" {
 		s.writeError(w, http.StatusBadRequest, "field 'prompt' is required")
@@ -210,9 +217,31 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusNotImplemented, "file I/O features are not enabled on this server")
 		return
 	}
+	if req.Stream && wantsWorkspace {
+		s.writeError(w, http.StatusBadRequest, "stream works only for text tasks: no inputs, output or non-json delivery")
+		return
+	}
 
+	if s.slots != nil {
+		select {
+		case s.slots <- struct{}{}:
+			defer func() { <-s.slots }()
+		default:
+			w.Header().Set("Retry-After", "5")
+			s.writeError(w, http.StatusTooManyRequests, "too many tasks running; retry later")
+			return
+		}
+	}
+
+	// r.Context() is cancelled when the client disconnects, which kills the
+	// CLI and everything it started.
 	ctx, cancel := context.WithTimeout(r.Context(), s.taskTimeout)
 	defer cancel()
+
+	if req.Stream {
+		s.streamRun(ctx, w, req)
+		return
+	}
 
 	if !wantsWorkspace {
 		// Legacy / text-only path: no workspace, json delivery only.
@@ -764,6 +793,9 @@ func (s *Server) writeRunError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		s.writeError(w, http.StatusGatewayTimeout, "task timed out")
+	case errors.Is(err, context.Canceled):
+		// The client hung up; nobody will read a response.
+		s.logger.Info("client disconnected; task stopped")
 	case errors.Is(err, claude.ErrEmptyPrompt):
 		s.writeError(w, http.StatusBadRequest, err.Error())
 	default:

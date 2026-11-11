@@ -45,3 +45,32 @@ func TestLoadAccessControl(t *testing.T) {
 		t.Fatalf("bypass allowed: %v", err)
 	}
 }
+
+func TestLoadRejectsMalformedValues(t *testing.T) {
+	for key, val := range map[string]string{
+		"CLAUDE_FORCE_SUBSCRIPTION":       "flase",
+		"CLAUDE_ALLOW_BYPASS_PERMISSIONS": "yes please",
+		"CLAUDE_MAX_CONCURRENT_TASKS":     "0",
+		"CLAUDE_BODY_READ_TIMEOUT":        "soon",
+		"CLAUDE_TASK_TIMEOUT":             "-1s",
+		"CLAUDE_MAX_BODY_BYTES":           "1MB",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, val)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%q accepted", key, val)
+			}
+		})
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxConcurrent != 4 || cfg.BodyReadTimeout.String() != "2m0s" || !cfg.ForceSubscription ||
+		cfg.AllowBypassPermissions || cfg.PermissionMode != "acceptEdits" {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}

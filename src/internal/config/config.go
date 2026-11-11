@@ -24,6 +24,8 @@ const (
 	defaultPermissionMode = "acceptEdits"
 	defaultTaskTimeout    = 5 * time.Minute
 	defaultMaxBodyBytes   = 1 << 20 // 1 MiB
+	defaultMaxConcurrent  = 4
+	defaultBodyTimeout    = 2 * time.Minute
 
 	// Workspace / file-I/O defaults (used by the multimodal request path).
 	defaultEphemeralWorkspace  = true
@@ -77,6 +79,12 @@ type Config struct {
 
 	// MaxBodyBytes caps the size of an incoming JSON request body.
 	MaxBodyBytes int64
+
+	// MaxConcurrent caps how many tasks run at once; extra requests get 429.
+	MaxConcurrent int
+
+	// BodyReadTimeout bounds how long reading one request body may take.
+	BodyReadTimeout time.Duration
 
 	// ForceSubscription strips ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN
 	// from the CLI's environment so usage is billed against the logged-in
@@ -147,6 +155,14 @@ type Config struct {
 // validates the result. It returns an error describing the first problem it
 // encounters.
 func Load() (*Config, error) {
+	var boolErr error
+	envBool := func(key string, def bool) bool {
+		b, err := boolEnv(key, def)
+		if err != nil && boolErr == nil {
+			boolErr = err
+		}
+		return b
+	}
 	cfg := &Config{
 		Addr:               env("CLAUDE_API_ADDR", defaultAddr),
 		Bin:                env("CLAUDE_BIN", defaultBin),
@@ -173,7 +189,17 @@ func Load() (*Config, error) {
 		cfg.AllowedRoots = []string{cfg.DefaultCWD, cfg.WorkspaceRoot}
 	}
 
+	if boolErr != nil {
+		return nil, boolErr
+	}
+
 	var err error
+	if cfg.MaxConcurrent, err = intEnv("CLAUDE_MAX_CONCURRENT_TASKS", defaultMaxConcurrent); err != nil {
+		return nil, err
+	}
+	if cfg.BodyReadTimeout, err = durationEnv("CLAUDE_BODY_READ_TIMEOUT", defaultBodyTimeout); err != nil {
+		return nil, err
+	}
 	if cfg.TaskTimeout, err = durationEnv("CLAUDE_TASK_TIMEOUT", defaultTaskTimeout); err != nil {
 		return nil, err
 	}
@@ -227,6 +253,10 @@ func (c *Config) validate() error {
 		return fmt.Errorf("task timeout must be positive")
 	case c.MaxBodyBytes <= 0:
 		return fmt.Errorf("max body bytes must be positive")
+	case c.MaxConcurrent <= 0:
+		return fmt.Errorf("CLAUDE_MAX_CONCURRENT_TASKS must be positive")
+	case c.BodyReadTimeout <= 0:
+		return fmt.Errorf("CLAUDE_BODY_READ_TIMEOUT must be positive")
 	case c.WorkspaceRoot == "":
 		return fmt.Errorf("workspace root must not be empty")
 	case c.WorkspaceTTL < 0:
@@ -261,18 +291,19 @@ func env(key, def string) string {
 	return def
 }
 
-// envBool parses a boolean environment variable, returning def when the
-// variable is unset or cannot be parsed.
-func envBool(key string, def bool) bool {
+// boolEnv parses a boolean environment variable, returning def when unset
+// and an error when present but malformed. A typo such as
+// CLAUDE_FORCE_SUBSCRIPTION=flase must stop startup, not silently fall back.
+func boolEnv(key string, def bool) (bool, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return def
+		return def, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return def
+		return def, fmt.Errorf("%s: want true or false, got %q", key, v)
 	}
-	return b
+	return b, nil
 }
 
 // int64Env parses an int64 env var, returning def when unset and an error

@@ -21,6 +21,10 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap exposes the underlying writer to http.ResponseController, so
+// handlers behind this middleware can still flush and set deadlines.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // logRequests logs one structured line per request with method, path, status,
 // and duration.
 func (s *Server) logRequests(next http.Handler) http.Handler {
