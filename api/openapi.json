@@ -1,0 +1,446 @@
+{
+  "components": {
+    "schemas": {
+      "Artifact": {
+        "properties": {
+          "content_base64": {
+            "format": "byte",
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "media_type",
+          "size"
+        ],
+        "type": "object"
+      },
+      "InputFile": {
+        "properties": {
+          "content_base64": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content_base64"
+        ],
+        "type": "object"
+      },
+      "OutputSpec": {
+        "properties": {
+          "globs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "return_all": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Request": {
+        "properties": {
+          "add_dirs": {
+            "description": "Extra directories the agent may use (--add-dir). Each must be inside CLAUDE_ALLOWED_ROOTS; relative paths resolve against cwd.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_tools": {
+            "description": "Comma-separated tool allow-list (--allowedTools). Defaults to CLAUDE_ALLOWED_TOOLS.",
+            "example": "Read,Edit",
+            "type": "string"
+          },
+          "content_format": {
+            "description": "Format hint for the final answer.",
+            "enum": [
+              "markdown",
+              "html",
+              "csv",
+              "text",
+              "json"
+            ],
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Working directory for the task. Must be inside CLAUDE_ALLOWED_ROOTS. Defaults to CLAUDE_DEFAULT_CWD.",
+            "type": "string"
+          },
+          "delivery": {
+            "description": "Response encoding. Empty means negotiate from Accept, defaulting to json.",
+            "enum": [
+              "json",
+              "multipart",
+              "zip"
+            ],
+            "type": "string"
+          },
+          "effort": {
+            "description": "Reasoning effort (--effort).",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "type": "string"
+          },
+          "inputs": {
+            "description": "Files to stage into the workspace before the task runs (base64).",
+            "items": {
+              "$ref": "#/components/schemas/InputFile"
+            },
+            "type": "array"
+          },
+          "json_schema": {
+            "description": "JSON Schema object. The CLI validates the final answer against it; the parsed answer is returned in structured."
+          },
+          "max_budget_usd": {
+            "description": "Spend cap for this task in USD (--max-budget-usd).",
+            "type": "number"
+          },
+          "model": {
+            "description": "Model alias or full name (--model).",
+            "example": "sonnet",
+            "type": "string"
+          },
+          "output": {
+            "$ref": "#/components/schemas/OutputSpec"
+          },
+          "permission_mode": {
+            "description": "Permission mode (--permission-mode). bypassPermissions is refused unless CLAUDE_ALLOW_BYPASS_PERMISSIONS=true.",
+            "enum": [
+              "default",
+              "auto",
+              "acceptEdits",
+              "plan",
+              "dontAsk",
+              "bypassPermissions"
+            ],
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The instruction for the agent. Passed to the CLI after --, so it is never read as a flag.",
+            "example": "Summarize README.md",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Resume a previous session (--resume). Use the session_id from an earlier response.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "stream": {
+            "description": "Return progress events as NDJSON while the task runs. Text-only requests.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "errorResponse": {
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "runResponse": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "type": "array"
+          },
+          "duration_api_ms": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "num_turns": {
+            "type": "integer"
+          },
+          "result": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "structured": {},
+          "subtype": {
+            "type": "string"
+          },
+          "total_cost_usd": {
+            "type": "number"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "subtype",
+          "result",
+          "session_id",
+          "total_cost_usd",
+          "is_error",
+          "duration_ms",
+          "duration_api_ms",
+          "num_turns"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "Required when CLAUDE_API_TOKEN is set (always, when listening beyond localhost).",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Local HTTP gateway that drives the Claude Code CLI over your Claude subscription. POST a task, optionally with input files and a requested output format, and get text, schema-validated structured JSON, or generated files back.\n\nThis page is read-only. `/v1/run` refuses requests from browsers, so call it from curl or a script:\n\n```\ncurl -s localhost:8787/v1/run -H 'Content-Type: application/json' -d '{\"prompt\":\"say hello\"}'\n```",
+    "license": {
+      "name": "MIT",
+      "url": "https://opensource.org/licenses/MIT"
+    },
+    "title": "claude-local-api",
+    "version": "0.3.0"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service is up"
+          }
+        },
+        "security": [],
+        "summary": "Liveness check"
+      }
+    },
+    "/v1/run": {
+      "post": {
+        "description": "Send a prompt (optionally with files, a requested format, and per-request knobs). Choose the response encoding via the `delivery` field or the Accept header.",
+        "operationId": "runTask",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Request"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "description": "One or more input files, staged under in/\u003cfilename\u003e.",
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "request": {
+                    "description": "The JSON request object (same fields as the application/json body).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "request"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/runResponse"
+                }
+              },
+              "application/x-ndjson": {
+                "schema": {
+                  "description": "With stream: true. One CLI stream-json event per line; the last is the result event, or {\"type\":\"error\"} if the task failed after streaming began.",
+                  "type": "string"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "multipart/mixed": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Task result. Shape depends on the negotiated delivery."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/errorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Execute a single Claude task"
+      }
+    }
+  },
+  "security": [
+    {},
+    {
+      "bearerAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "description": "Default local address",
+      "url": "http://127.0.0.1:8787"
+    }
+  ]
+}

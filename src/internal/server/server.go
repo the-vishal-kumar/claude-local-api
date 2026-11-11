@@ -201,14 +201,14 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, verr.Error())
 		return
 	}
+	if verr := s.resolveDirs(&req); verr != nil {
+		s.writeError(w, http.StatusBadRequest, verr.Error())
+		return
+	}
 
 	delivery, derr := resolveDelivery(req.Delivery, negotiateFromAccept(r.Header.Get("Accept")))
 	if derr != nil {
 		s.writeError(w, http.StatusBadRequest, derr.Error())
-		return
-	}
-	if verr := s.resolveDirs(&req); verr != nil {
-		s.writeError(w, http.StatusBadRequest, verr.Error())
 		return
 	}
 
@@ -396,13 +396,25 @@ func (s *Server) openAPIDoc() map[string]any {
 		"openapi": "3.0.3",
 		"info": map[string]any{
 			"title":   "claude-local-api",
-			"version": "0.2.0",
+			"version": "0.3.0",
 			"description": "Local HTTP gateway that drives the Claude Code CLI over your Claude " +
-				"subscription. POST a task — optionally with input files and a requested output " +
-				"format — and get text, schema-validated structured JSON, and/or generated files back.",
+				"subscription. POST a task, optionally with input files and a requested output " +
+				"format, and get text, schema-validated structured JSON, or generated files back.\n\n" +
+				"This page is read-only. `/v1/run` refuses requests from browsers, so call it from " +
+				"curl or a script:\n\n" +
+				"```\ncurl -s localhost:8787/v1/run -H 'Content-Type: application/json' -d '{\"prompt\":\"say hello\"}'\n```",
+			"license": map[string]any{"name": "MIT", "url": "https://opensource.org/licenses/MIT"},
 		},
-		"paths":      s.openAPIPaths(),
-		"components": map[string]any{"schemas": schemas},
+		"servers":  []any{map[string]any{"url": "http://127.0.0.1:8787", "description": "Default local address"}},
+		"paths":    s.openAPIPaths(),
+		"security": []any{map[string]any{}, map[string]any{"bearerAuth": []any{}}},
+		"components": map[string]any{
+			"schemas": schemas,
+			"securitySchemes": map[string]any{"bearerAuth": map[string]any{
+				"type": "http", "scheme": "bearer",
+				"description": "Required when CLAUDE_API_TOKEN is set (always, when listening beyond localhost).",
+			}},
+		},
 	}
 }
 
@@ -422,7 +434,9 @@ func (s *Server) openAPIPaths() map[string]any {
 	return map[string]any{
 		"/healthz": map[string]any{
 			"get": map[string]any{
-				"summary": "Liveness check",
+				"operationId": "getHealth",
+				"summary":     "Liveness check",
+				"security":    []any{},
 				"responses": map[string]any{
 					"200": map[string]any{
 						"description": "Service is up",
@@ -438,7 +452,8 @@ func (s *Server) openAPIPaths() map[string]any {
 		},
 		"/v1/run": map[string]any{
 			"post": map[string]any{
-				"summary": "Execute a single Claude task",
+				"operationId": "runTask",
+				"summary":     "Execute a single Claude task",
 				"description": "Send a prompt (optionally with files, a requested format, and per-request " +
 					"knobs). Choose the response encoding via the `delivery` field or the Accept header.",
 				"requestBody": map[string]any{
@@ -462,12 +477,19 @@ func (s *Server) openAPIPaths() map[string]any {
 							"application/json": map[string]any{"schema": schemaRef("runResponse")},
 							"multipart/mixed":  map[string]any{"schema": binary},
 							"application/zip":  map[string]any{"schema": binary},
+							"application/x-ndjson": map[string]any{
+								"schema": map[string]any{"type": "string",
+									"description": "With stream: true. One CLI stream-json event per line; the last is the result event, or {\"type\":\"error\"} if the task failed after streaming began."},
+							},
 						},
 					},
 					"400": errResp,
+					"401": errResp,
+					"403": errResp,
 					"405": errResp,
 					"413": errResp,
 					"415": errResp,
+					"429": errResp,
 					"501": errResp,
 					"502": errResp,
 					"504": errResp,

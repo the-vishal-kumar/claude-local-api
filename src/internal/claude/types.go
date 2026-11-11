@@ -11,53 +11,53 @@ import "encoding/json"
 // Request describes a single task to execute.
 type Request struct {
 	// Prompt is the instruction for the agent. It is required.
-	Prompt string `json:"prompt"`
+	Prompt string `json:"prompt" doc:"The instruction for the agent. Passed to the CLI after --, so it is never read as a flag." example:"Summarize README.md"`
 
 	// CWD is the working directory the task runs in. When empty, the
 	// runner's configured default directory is used.
-	CWD string `json:"cwd,omitempty"`
+	CWD string `json:"cwd,omitempty" doc:"Working directory for the task. Must be inside CLAUDE_ALLOWED_ROOTS. Defaults to CLAUDE_DEFAULT_CWD."`
 
 	// AllowedTools optionally overrides the runner's default tool allow-list
 	// (comma-separated, e.g. "Read,Edit,Bash").
-	AllowedTools string `json:"allowed_tools,omitempty"`
+	AllowedTools string `json:"allowed_tools,omitempty" doc:"Comma-separated tool allow-list (--allowedTools). Defaults to CLAUDE_ALLOWED_TOOLS." example:"Read,Edit"`
 
 	// PermissionMode optionally overrides the runner's default permission
 	// mode (e.g. "acceptEdits").
-	PermissionMode string `json:"permission_mode,omitempty" enum:"default,auto,acceptEdits,plan,dontAsk,bypassPermissions"`
+	PermissionMode string `json:"permission_mode,omitempty" enum:"default,auto,acceptEdits,plan,dontAsk,bypassPermissions" doc:"Permission mode (--permission-mode). bypassPermissions is refused unless CLAUDE_ALLOW_BYPASS_PERMISSIONS=true."`
 
 	// SessionID, when set, resumes a previous session via --resume.
-	SessionID string `json:"session_id,omitempty"`
+	SessionID string `json:"session_id,omitempty" format:"uuid" doc:"Resume a previous session (--resume). Use the session_id from an earlier response."`
 
 	// --- per-request CLI knobs (all optional, passed through to the CLI) ---
 
 	// Model selects the model for this task (--model), e.g. "opus", "sonnet".
-	Model string `json:"model,omitempty"`
+	Model string `json:"model,omitempty" doc:"Model alias or full name (--model)." example:"sonnet"`
 
 	// Effort sets the reasoning effort (--effort): low|medium|high|xhigh|max.
-	Effort string `json:"effort,omitempty" enum:"low,medium,high,xhigh,max"`
+	Effort string `json:"effort,omitempty" enum:"low,medium,high,xhigh,max" doc:"Reasoning effort (--effort)."`
 
 	// MaxBudgetUSD caps spend on API calls for this task (--max-budget-usd).
-	MaxBudgetUSD float64 `json:"max_budget_usd,omitempty"`
+	MaxBudgetUSD float64 `json:"max_budget_usd,omitempty" doc:"Spend cap for this task in USD (--max-budget-usd)."`
 
 	// AddDirs grants the agent tool access to additional directories
 	// (--add-dir, repeated).
-	AddDirs []string `json:"add_dirs,omitempty"`
+	AddDirs []string `json:"add_dirs,omitempty" doc:"Extra directories the agent may use (--add-dir). Each must be inside CLAUDE_ALLOWED_ROOTS; relative paths resolve against cwd."`
 
 	// --- structured / formatted output ---
 
 	// JSONSchema, when set, makes the CLI validate the final answer against this
 	// JSON Schema (--json-schema). Sent as a raw JSON object, not a string.
-	JSONSchema json.RawMessage `json:"json_schema,omitempty"`
+	JSONSchema json.RawMessage `json:"json_schema,omitempty" doc:"JSON Schema object. The CLI validates the final answer against it; the parsed answer is returned in structured."`
 
 	// ContentFormat is a soft hint for the textual answer's format, injected via
 	// --append-system-prompt: markdown|html|csv|text|json.
-	ContentFormat string `json:"content_format,omitempty" enum:"markdown,html,csv,text,json"`
+	ContentFormat string `json:"content_format,omitempty" enum:"markdown,html,csv,text,json" doc:"Format hint for the final answer."`
 
 	// --- file inputs / outputs ---
 
 	// Inputs are files supplied inline (base64) to be staged into the working
 	// directory before the task runs. Multipart file parts are merged here too.
-	Inputs []InputFile `json:"inputs,omitempty"`
+	Inputs []InputFile `json:"inputs,omitempty" doc:"Files to stage into the workspace before the task runs (base64)."`
 
 	// Output controls which generated files are collected and returned.
 	Output OutputSpec `json:"output,omitempty"`
