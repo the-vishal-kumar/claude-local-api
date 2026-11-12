@@ -33,7 +33,12 @@ func alive(pid int) bool {
 	}
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return true // no procfs: trust kill(0)
+		if _, perr := os.Stat("/proc/self/stat"); perr != nil {
+			return true // no procfs: trust kill(0)
+		}
+		// procfs is there, so the process was reaped between kill(0) and
+		// the read: it's gone.
+		return false
 	}
 	fields := strings.Fields(string(stat))
 	return len(fields) < 3 || fields[2] != "Z"
