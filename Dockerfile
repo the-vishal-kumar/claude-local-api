@@ -18,9 +18,12 @@
 ############################
 # Stage 1 — build the Go server binary
 ############################
-FROM golang:1.24-bookworm AS builder
+FROM golang:1.27.4-bookworm AS builder
 
 WORKDIR /app
+
+# Stamped into the binary; `claude-local-api -version` prints it.
+ARG VERSION=dev
 
 # Download modules first so this layer is cached until go.mod changes.
 COPY go.mod ./
@@ -28,13 +31,24 @@ RUN go mod download
 
 # Compile a small, static, stripped binary.
 COPY src ./src
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
         -o /out/claude-local-api ./src/cmd/claude-local-api
 
 ############################
 # Stage 2 — runtime: Go binary + Claude Code CLI + media/data toolchain
 ############################
-FROM node:22-bookworm-slim AS runtime
+FROM node:22.23.5-bookworm-slim AS runtime
+
+# Pinned so a rebuild doesn't silently pick up a new CLI with different
+# flags or behaviour. Bump deliberately and re-run the tests.
+ARG CLAUDE_CODE_VERSION=2.1.312
+ARG VERSION=dev
+
+LABEL org.opencontainers.image.title="claude-local-api" \
+      org.opencontainers.image.description="Local HTTP API for the Claude Code CLI" \
+      org.opencontainers.image.source="https://github.com/the-vishal-kumar/claude-local-api" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}"
 
 # System packages (ordered first so this expensive layer caches well):
 #   ca-certificates, git  — TLS + common agent git operations
@@ -46,9 +60,12 @@ FROM node:22-bookworm-slim AS runtime
 #                           generate PDFs with reportlab or ghostscript instead)
 #   zip/unzip/xz-utils    — archive create/extract
 #   fonts-*               — so matplotlib/pandoc/ImageMagick can render text
+#   tini                  — PID 1: reaps the processes the agent's tools leave
+#                           behind (the Go server is not an init process)
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates git \
+        ca-certificates git tini \
         python3 python3-venv \
         ffmpeg imagemagick ghostscript poppler-utils pandoc \
         zip unzip xz-utils \
@@ -61,11 +78,10 @@ RUN apt-get update \
 ENV PATH=/opt/venv/bin:$PATH
 COPY requirements.txt /tmp/requirements.txt
 RUN python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt
 
 # The Claude Code CLI (Node.js). Global install needs root.
-RUN npm install -g @anthropic-ai/claude-code \
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 
 # Also put the venv on PATH for login shells (ENV PATH covers non-login
@@ -99,4 +115,5 @@ EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["claude-local-api"]
