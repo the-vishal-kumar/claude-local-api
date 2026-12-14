@@ -604,9 +604,6 @@ The license covers this code only. Your use of Claude through the CLI is still
 governed by your own Anthropic plan terms, so keep it to the single-user,
 local setup described above.
 
-## Meet The Maker
+## About
 
-**[Vishal Kumar](https://github.com/the-vishal-kumar)** — software engineer.
-
-Built as a learning project. If reading it taught you something, a ⭐ on the
-repository is appreciated.
+Created and maintained by [Vishal Kumar](https://thevishalkumar.com). I write about engineering at [funGyaan](https://fungyaan.com).
